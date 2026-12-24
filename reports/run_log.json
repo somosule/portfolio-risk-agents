@@ -1,0 +1,38 @@
+[
+  {
+    "agent": "data_agent",
+    "message": "6 series, 3013 rows, 2015-01-02 to 2026-12-24"
+  },
+  {
+    "agent": "risk_agent",
+    "message": "Computed portfolio and asset risk metrics",
+    "ann_vol": 0.1056,
+    "hist_var_95": 0.0098
+  },
+  {
+    "agent": "scenario_agent",
+    "message": "Evaluated 2 scenario(s) against the balanced profile",
+    "vol_limit": 0.12
+  },
+  {
+    "agent": "checker_agent",
+    "message": "Data checks",
+    "problems": []
+  },
+  {
+    "agent": "checker_agent",
+    "message": "Independent recomputation",
+    "problems": []
+  },
+  {
+    "agent": "report_agent",
+    "message": "Drafted narrative",
+    "llm": "template",
+    "revision": false
+  },
+  {
+    "agent": "checker_agent",
+    "message": "Reviewed draft 1",
+    "problems": []
+  }
+]
