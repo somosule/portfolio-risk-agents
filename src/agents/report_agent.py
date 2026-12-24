@@ -49,6 +49,23 @@ def build_facts(state: State) -> dict:
             facts[f"sc{i}_vol"] = pct(sc["ann_vol"])
             facts[f"sc{i}_dvol"] = pp(sc["delta_vol"])
             facts[f"sc{i}_fit"] = "within" if sc["fits"] else "above"
+    if state.ranges:
+        out = [f"{r['cluster']} {r['status']}" for r in state.ranges if r["status"] != "within"]
+        facts["range_n"] = str(len(state.ranges))
+        facts["range_n_out"] = str(len(out))
+        facts["range_out"] = ", ".join(out) if out else "none"
+    if state.stress:
+        worst = min(state.stress, key=lambda e: e["port_return"])
+        facts["stress_worst_name"] = worst["name"]
+        facts["stress_worst_ret"] = pct(worst["port_return"])
+        facts["n_stress"] = str(len(state.stress))
+    if state.tail:
+        t = state.tail
+        facts["tail_h"] = str(t["horizon"])
+        facts["tail_df"] = str(t["df"])
+        facts["tail_t_var_99"] = pct(t["mc_t_var_99"], 2)
+        facts["tail_normal_var_99"] = pct(t["normal_var_99"], 2)
+        facts["tail_hist_var_99"] = pct(t["hist_var_99"], 2)
     return facts
 
 
@@ -118,6 +135,37 @@ class ReportAgent:
                 lines.append(f"| {sc['name']} | {ch} | {pct(sc['ann_vol'])} | {sc['delta_vol'] * 100:+.1f} | "
                              f"{pct(sc['hist_var_99'], 2)} | {pct(sc['tracking_error'])} | "
                              f"{sc['top_risk_asset']} ({pct(sc['top_risk_share'])}) | {'within' if sc['fits'] else 'above'} |")
+        if state.ranges:
+            lines += ["", "## Risk ranges", "",
+                      f"Share of total portfolio variance by cluster against illustrative {state.profile['name']} ranges "
+                      "(assumptions for demonstration, not a recommendation). 'Below' means under-risked and 'above' over-risked.", "",
+                      "| Cluster | Assets | Share of variance | Range | Status |", "|---|---|---|---|---|"]
+            for r in state.ranges:
+                members = ", ".join(t for t in state.weights if state.clusters.get(t, "Other") == r["cluster"])
+                lines.append(f"| {r['cluster']} | {members} | {pct(r['share'])} | {pct(r['low'], 0)} to {pct(r['high'], 0)} | {r['status']} |")
+            for sc in state.scenarios:
+                out = [f"{r['cluster']} {r['status']}" for r in sc["ranges"] if r["status"] != "within"]
+                lines.append(f"\nIn the scenario '{sc['name']}': " + (", ".join(out) if out else "all clusters within range") + ".")
+        if state.stress:
+            lines += ["", "## Stress tests", "",
+                      "Historic episodes apply the actual price moves over each window to today's weights (buy and hold). "
+                      "Hypothetical shocks are illustrative assumptions.", "",
+                      "| Test | Type | Window | Portfolio return | Worst asset |", "|---|---|---|---|---|"]
+            for e in sorted(state.stress, key=lambda x: x["port_return"]):
+                win = f"{e['start']} to {e['end']}" if e["kind"] == "historic" else "n/a"
+                lines.append(f"| {e['name']} | {e['kind']} | {win} | {pct(e['port_return'])} | "
+                             f"{e['worst_asset']} ({pct(e['worst_asset_return'])}) |")
+            lines += ["", "![stress](figures/stress_tests.png)"]
+        if state.tail:
+            t = state.tail
+            lines += ["", f"## Tail risk over {t['horizon']} days", "",
+                      f"Monte Carlo with {t['n_sims']:,} simulations from a multivariate Student-t distribution "
+                      f"({t['df']} degrees of freedom, covariance from the daily returns, zero mean).", "",
+                      "| Measure | 97.5% | 99% |", "|---|---|---|",
+                      f"| Student-t Monte Carlo VaR | {pct(t['mc_t_var_975'], 2)} | {pct(t['mc_t_var_99'], 2)} |",
+                      f"| Historical VaR ({t['horizon']}-day overlapping returns) | {pct(t['hist_var_975'], 2)} | {pct(t['hist_var_99'], 2)} |",
+                      f"| Normal VaR | {pct(t['normal_var_975'], 2)} | {pct(t['normal_var_99'], 2)} |",
+                      f"| Student-t Monte Carlo expected shortfall | n/a | {pct(t['mc_t_es_99'], 2)} |"]
         lines += ["", "![cumulative](figures/cumulative_return.png)", "",
                   "![drawdown](figures/drawdown.png)", "", "![correlation](figures/correlation.png)", "",
                   "## Data and review notes", ""]

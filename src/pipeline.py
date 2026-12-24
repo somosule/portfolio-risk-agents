@@ -13,7 +13,10 @@ from .agents.data_agent import DataAgent
 from .agents.llm import TemplateLLM
 from .agents.report_agent import ReportAgent, build_facts
 from .agents.risk_agent import RiskAgent
+from .agents.range_agent import RiskRangeAgent
 from .agents.scenario_agent import ScenarioAgent
+from .agents.stress_agent import StressAgent
+from .agents.tail_agent import TailRiskAgent
 
 MAX_REVISIONS = 2
 
@@ -27,9 +30,12 @@ def run_pipeline(config: dict, llm, out_dir: str = "reports") -> State:
     state = DataAgent().run(state)
     state = RiskAgent().run(state)
     state = ScenarioAgent().run(state)
+    state = RiskRangeAgent().run(state)
+    state = StressAgent().run(state)
+    state = TailRiskAgent().run(state)
 
     data_problems = checker.check_data(state)
-    num_problems = checker.check_numbers(state) + checker.check_scenarios(state)
+    num_problems = checker.check_numbers(state) + checker.check_scenarios(state) + checker.check_ranges(state) + checker.check_stress(state) + checker.check_tail(state)
     for p in data_problems:
         state.issues.append(p)
     state.say(checker.name, "Data checks", problems=data_problems)
@@ -56,7 +62,7 @@ def run_pipeline(config: dict, llm, out_dir: str = "reports") -> State:
     state.narrative = text
 
     checks = {
-        "numbers": "passed (volatility, return, drawdown, VaR recomputed independently)",
+        "numbers": "passed (volatility, return, drawdown, VaR, scenarios and stress tests recomputed independently; Monte Carlo VaR checked against the closed form)",
         "narrative": f"passed after {attempt + 1} draft(s)" if used == llm.name else "template fallback used",
         "writer": used,
     }
@@ -84,6 +90,16 @@ def _plots(state: State, fig_dir: Path):
     fig.tight_layout()
     fig.savefig(fig_dir / "drawdown.png", dpi=130)
     plt.close(fig)
+
+    if state.stress:
+        ev = sorted(state.stress, key=lambda e: e["port_return"])
+        fig, ax = plt.subplots(figsize=(8, 0.5 * len(ev) + 1.5))
+        ax.barh([e["name"] for e in ev], [e["port_return"] * 100 for e in ev], color="firebrick")
+        ax.set_xlabel("Portfolio return (%)")
+        ax.set_title("Stress tests")
+        fig.tight_layout()
+        fig.savefig(fig_dir / "stress_tests.png", dpi=130)
+        plt.close(fig)
 
     corr = state.returns.corr()
     fig, ax = plt.subplots(figsize=(5, 4.5))

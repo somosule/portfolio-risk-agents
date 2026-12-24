@@ -14,6 +14,11 @@ class State:
     assets: object = None
     scenarios: list = field(default_factory=list)
     profile: dict = None
+    prices_full: object = None
+    stress: list = field(default_factory=list)
+    tail: dict = None
+    clusters: dict = None
+    ranges: list = field(default_factory=list)
     facts: dict = None
     narrative: str = ""
     issues: list = field(default_factory=list)

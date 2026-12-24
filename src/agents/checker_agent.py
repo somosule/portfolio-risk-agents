@@ -75,6 +75,71 @@ class CheckerAgent:
                 problems.append(f"Scenario '{sc['name']}': limit check disagrees with independent volatility")
         return problems
 
+    def check_stress(self, state: State) -> list:
+        problems = []
+        w = state.weights
+        for ev in state.stress:
+            if ev["kind"] == "historic":
+                total = 0.0
+                for t, wt in w.items():
+                    col = state.prices_full[t].loc[ev["start"]:ev["end"]]
+                    total += wt * (float(col.iloc[-1]) / float(col.iloc[0]) - 1)
+            else:
+                total = sum(w[t] * ev["asset_returns"][t] for t in w)
+            if not np.isclose(ev["port_return"], total, atol=1e-9):
+                problems.append(f"Stress '{ev['name']}': {ev['port_return']:.6f} vs independent {total:.6f}")
+        return problems
+
+    def check_tail(self, state: State) -> list:
+        """Monte Carlo Student-t VaR must agree with the closed form for a scaled t distribution."""
+        from scipy import stats
+
+        tl = state.tail
+        r = state.returns
+        w = np.array([state.weights[t] for t in r.columns])
+        sigma = float(np.sqrt(w @ (r.cov().values * tl["horizon"]) @ w))
+        scale = sigma * np.sqrt((tl["df"] - 2) / tl["df"])
+        problems = []
+        for k, lv in (("975", 0.975), ("99", 0.99)):
+            exact = float(-stats.t.ppf(1 - lv, tl["df"]) * scale)
+            got = tl[f"mc_t_var_{k}"]
+            if abs(got - exact) / exact > 0.03:
+                problems.append(f"Monte Carlo t VaR {k}: {got:.5f} vs closed form {exact:.5f}")
+        if tl["mc_t_es_99"] < tl["mc_t_var_99"]:
+            problems.append("Monte Carlo ES below VaR")
+        return problems
+
+    def check_ranges(self, state: State) -> list:
+        """Recompute cluster shares of variance with plain numpy and re-derive each status."""
+        problems = []
+        r = state.returns
+
+        def shares(weights):
+            w = np.array([weights[t] for t in r.columns])
+            cov = np.cov(r.values.T, ddof=1) * 252
+            contrib = w * (cov @ w) / float(w @ cov @ w)
+            out = {}
+            for t, v in zip(r.columns, contrib):
+                c = state.clusters.get(t, "Other")
+                out[c] = out.get(c, 0.0) + float(v)
+            return out
+
+        def verify(rows, weights, label):
+            ref_sh = shares(weights)
+            if abs(sum(x["share"] for x in rows) - 1) > 1e-6:
+                problems.append(f"{label}: cluster shares do not sum to 1")
+            for x in rows:
+                if not np.isclose(x["share"], ref_sh[x["cluster"]], atol=1e-8):
+                    problems.append(f"{label}: {x['cluster']} share {x['share']:.5f} vs independent {ref_sh[x['cluster']]:.5f}")
+                want = "below" if x["share"] < x["low"] else "above" if x["share"] > x["high"] else "within"
+                if want != x["status"]:
+                    problems.append(f"{label}: {x['cluster']} status inconsistent")
+
+        verify(state.ranges, state.weights, "Current portfolio")
+        for sc in state.scenarios:
+            verify(sc["ranges"], sc["weights"], f"Scenario '{sc['name']}'")
+        return problems
+
     # 2. report -------------------------------------------------------------
     @staticmethod
     def _tokens(text):
@@ -96,7 +161,8 @@ class CheckerAgent:
             if tok.lstrip("0") == "" or tok in allowed:
                 continue
             problems.append(f"Number '{tok}' in the narrative is not in the computed results")
-        low = text.lower()
+        # "sell-off" names a market event (e.g. the COVID-19 sell-off), it is not advice
+        low = text.lower().replace("sell-off", "selloff")
         for w in BANNED_WORDS:
             if re.search(rf"\b{re.escape(w)}\b", low):
                 problems.append(f"Narrative contains advice-style wording: '{w}'")

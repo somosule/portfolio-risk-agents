@@ -1,7 +1,7 @@
 [
   {
     "agent": "data_agent",
-    "message": "6 series, 3013 rows, 2015-01-02 to 2026-12-24"
+    "message": "6 series, 3013 rows, 2015-01-02 to 2026-12-24; full history from 2007-01-03"
   },
   {
     "agent": "risk_agent",
@@ -13,6 +13,23 @@
     "agent": "scenario_agent",
     "message": "Evaluated 2 scenario(s) against the balanced profile",
     "vol_limit": 0.12
+  },
+  {
+    "agent": "range_agent",
+    "message": "2 cluster(s) outside range",
+    "outside": [
+      "Growth above",
+      "Defensive below"
+    ]
+  },
+  {
+    "agent": "stress_agent",
+    "message": "Evaluated 5 stress test(s)"
+  },
+  {
+    "agent": "tail_agent",
+    "message": "200000 Student-t simulations, 5-day horizon, 5 degrees of freedom",
+    "mc_t_var_99": 0.0389
   },
   {
     "agent": "checker_agent",

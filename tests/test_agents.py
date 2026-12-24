@@ -39,7 +39,13 @@ def cfg(csv_path):
             "scenarios": [{"name": "More risk", "changes": {"AAA": 0.2, "BBB": -0.2}},
                           {"name": "Less risk", "changes": {"AAA": -0.3, "BBB": 0.3}},
                           {"name": "Unknown asset", "changes": {"ZZZ": 0.1, "AAA": -0.1}},
-                          {"name": "Too big", "changes": {"CCC": -0.5, "AAA": 0.5}}]}
+                          {"name": "Too big", "changes": {"CCC": -0.5, "AAA": 0.5}}],
+            "events": [{"name": "Synthetic drop", "start": "2021-03-01", "end": "2021-06-30"},
+                       {"name": "Before the data", "start": "2008-09-12", "end": "2008-11-20"}],
+            "shocks": [{"name": "Shock A", "shocks": {"AAA": -0.2, "BBB": 0.02}},
+                       {"name": "Shock none", "shocks": {"ZZZ": -0.2}}],
+            "clusters": {"AAA": "Growth", "BBB": "Defensive", "CCC": "Diversifiers"},
+            "horizon": 5, "t_df": 5, "n_sims": 200000}
 
 
 def test_known_values():
@@ -150,3 +156,50 @@ def test_checker_catches_tampered_scenario(csv_path, tmp_path):
     assert any("independent" in p for p in chk.check_scenarios(state))
     state.scenarios[0]["weights"]["AAA"] += 0.1
     assert any("weights sum" in p for p in chk.check_scenarios(state))
+
+
+def test_stress_and_tail(csv_path, tmp_path):
+    state = run_pipeline(cfg(csv_path), TemplateLLM(), out_dir=str(tmp_path))
+    names = [e["name"] for e in state.stress]
+    assert names == ["Synthetic drop", "Shock A"]
+    assert any("Before the data" in i for i in state.issues) and any("Shock none" in i for i in state.issues)
+    shock = state.stress[1]
+    assert shock["port_return"] == pytest.approx(0.5 * -0.2 + 0.3 * 0.02)
+    t = state.tail
+    assert t["mc_t_var_99"] > t["mc_t_var_975"] > 0
+    assert t["mc_t_es_99"] > t["mc_t_var_99"]
+    report = (tmp_path / "report.md").read_text()
+    assert "Stress tests" in report and "Tail risk over 5 days" in report
+    assert (tmp_path / "figures" / "stress_tests.png").exists()
+
+
+def test_checker_catches_tampered_stress_and_tail(csv_path, tmp_path):
+    state = run_pipeline(cfg(csv_path), TemplateLLM(), out_dir=str(tmp_path))
+    chk = CheckerAgent()
+    assert chk.check_stress(state) == [] and chk.check_tail(state) == []
+    state.stress[0]["port_return"] -= 0.05
+    assert any("independent" in p for p in chk.check_stress(state))
+    state.tail["mc_t_var_99"] *= 1.2
+    assert any("closed form" in p for p in chk.check_tail(state))
+
+
+def test_risk_ranges(csv_path, tmp_path):
+    state = run_pipeline(cfg(csv_path), TemplateLLM(), out_dir=str(tmp_path))
+    assert {r["cluster"] for r in state.ranges} == {"Growth", "Defensive", "Diversifiers"}
+    assert sum(r["share"] for r in state.ranges) == pytest.approx(1.0)
+    assert all("ranges" in sc for sc in state.scenarios)
+    assert "## Risk ranges" in (tmp_path / "report.md").read_text()
+    chk = CheckerAgent()
+    assert chk.check_ranges(state) == []
+    state.ranges[0]["status"] = "below" if state.ranges[0]["status"] != "below" else "above"
+    assert any("status inconsistent" in p for p in chk.check_ranges(state))
+    state.ranges[0]["share"] += 0.05
+    assert any("independent" in p for p in chk.check_ranges(state))
+
+
+def test_event_name_selloff_is_not_advice(csv_path, tmp_path):
+    state = run_pipeline(cfg(csv_path), TemplateLLM(), out_dir=str(tmp_path))
+    chk = CheckerAgent()
+    base = state.narrative
+    assert not any("advice-style" in p for p in chk.check_report(state, base + " The COVID-19 sell-off was the worst episode."))
+    assert any("advice-style" in p for p in chk.check_report(state, base + " You should sell equities."))

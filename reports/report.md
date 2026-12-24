@@ -14,6 +14,12 @@ SPY contributed the largest share of portfolio variance (53.9%) against a weight
 
 Against an illustrative balanced volatility limit of 12%, the current portfolio is within the limit. In the scenario 'More equity risk', volatility moves to 12.0% (a change of +1.5 percentage points) and is above the limit. In the scenario 'More diversifiers', volatility moves to 10.0% (a change of -0.5 percentage points) and is within the limit.
 
+Against illustrative risk ranges, 2 of 3 clusters are outside their range (Growth above, Defensive below).
+
+Across 5 stress tests, the worst result was a return of -25.9% in 'Global financial crisis'.
+
+Over 5 days, 99% VaR was 3.89% from a Student-t Monte Carlo (5 degrees of freedom), against 3.79% from history and 3.46% under a normal assumption.
+
 ## Portfolio metrics
 
 | Metric | Value |
@@ -49,6 +55,45 @@ Client profile: balanced (illustrative annualised volatility limit 12%; an assum
 | More equity risk | SPY +10%, AGG -10% | 12.0% | +1.5 | 2.00% | 1.8% | SPY (62.9%) | above |
 | More diversifiers | GLD +5%, SPY -5% | 10.0% | -0.5 | 1.63% | 1.2% | SPY (47.0%) | within |
 
+## Risk ranges
+
+Share of total portfolio variance by cluster against illustrative balanced ranges (assumptions for demonstration, not a recommendation). 'Below' means under-risked and 'above' over-risked.
+
+| Cluster | Assets | Share of variance | Range | Status |
+|---|---|---|---|---|
+| Growth | SPY, EFA, VNQ | 90.8% | 55% to 80% | above |
+| Defensive | AGG, TLT | 7.0% | 10% to 35% | below |
+| Diversifiers | GLD | 2.2% | 0% to 15% | within |
+
+In the scenario 'More equity risk': Growth above, Defensive below.
+
+In the scenario 'More diversifiers': Growth above, Defensive below.
+
+## Stress tests
+
+Historic episodes apply the actual price moves over each window to today's weights (buy and hold). Hypothetical shocks are illustrative assumptions.
+
+| Test | Type | Window | Portfolio return | Worst asset |
+|---|---|---|---|---|
+| Global financial crisis | historic | 2008-09-12 to 2008-11-20 | -25.9% | VNQ (-60.7%) |
+| 2022 rate shock | historic | 2022-01-03 to 2022-10-14 | -23.2% | VNQ (-32.3%) |
+| COVID-19 sell-off | historic | 2020-02-19 to 2020-03-23 | -19.9% | VNQ (-41.5%) |
+| Equity sell-off | shock | n/a | -11.3% | VNQ (-25.0%) |
+| Rates up 1pp | shock | n/a | -5.8% | TLT (-17.0%) |
+
+![stress](figures/stress_tests.png)
+
+## Tail risk over 5 days
+
+Monte Carlo with 200,000 simulations from a multivariate Student-t distribution (5 degrees of freedom, covariance from the daily returns, zero mean).
+
+| Measure | 97.5% | 99% |
+|---|---|---|
+| Student-t Monte Carlo VaR | 2.96% | 3.89% |
+| Historical VaR (5-day overlapping returns) | 2.82% | 3.79% |
+| Normal VaR | 2.91% | 3.46% |
+| Student-t Monte Carlo expected shortfall | n/a | 5.13% |
+
 ![cumulative](figures/cumulative_return.png)
 
 ![drawdown](figures/drawdown.png)
@@ -58,6 +103,6 @@ Client profile: balanced (illustrative annualised volatility limit 12%; an assum
 ## Data and review notes
 
 - No data issues found
-- Number check (independent recomputation): passed (volatility, return, drawdown, VaR recomputed independently)
+- Number check (independent recomputation): passed (volatility, return, drawdown, VaR, scenarios and stress tests recomputed independently; Monte Carlo VaR checked against the closed form)
 - Narrative check: passed after 1 draft(s)
 - Narrative writer: template

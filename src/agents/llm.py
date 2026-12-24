@@ -28,6 +28,16 @@ class TemplateLLM:
                 sent.append(f"In the scenario '{f[f'sc{i}_name']}', volatility moves to {f[f'sc{i}_vol']} "
                             f"(a change of {f[f'sc{i}_dvol']} percentage points) and is {f[f'sc{i}_fit']} the limit.")
             lines.append(" ".join(sent))
+        if "range_n" in f:
+            lines.append(f"Against illustrative risk ranges, {f['range_n_out']} of {f['range_n']} clusters are outside "
+                         f"their range ({f['range_out']}).")
+        if "stress_worst_name" in f:
+            lines.append(f"Across {f['n_stress']} stress tests, the worst result was a return of {f['stress_worst_ret']} in "
+                         f"'{f['stress_worst_name']}'.")
+        if "tail_t_var_99" in f:
+            lines.append(f"Over {f['tail_h']} days, 99% VaR was {f['tail_t_var_99']} from a Student-t Monte Carlo "
+                         f"({f['tail_df']} degrees of freedom), against {f['tail_hist_var_99']} from history and "
+                         f"{f['tail_normal_var_99']} under a normal assumption.")
         return "\n\n".join(lines)
 
 
