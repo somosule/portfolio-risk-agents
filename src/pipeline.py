@@ -7,6 +7,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from . import riskmetrics as rm
+from .agents.backtest_agent import BacktestAgent
 from .agents.base import State
 from .agents.checker_agent import CheckerAgent
 from .agents.data_agent import DataAgent
@@ -33,9 +34,10 @@ def run_pipeline(config: dict, llm, out_dir: str = "reports") -> State:
     state = RiskRangeAgent().run(state)
     state = StressAgent().run(state)
     state = TailRiskAgent().run(state)
+    state = BacktestAgent().run(state)
 
     data_problems = checker.check_data(state)
-    num_problems = checker.check_numbers(state) + checker.check_scenarios(state) + checker.check_ranges(state) + checker.check_stress(state) + checker.check_tail(state)
+    num_problems = checker.check_numbers(state) + checker.check_scenarios(state) + checker.check_ranges(state) + checker.check_stress(state) + checker.check_tail(state) + checker.check_backtest(state) + checker.check_backtest_lookahead(state)
     for p in data_problems:
         state.issues.append(p)
     state.say(checker.name, "Data checks", problems=data_problems)
@@ -62,7 +64,7 @@ def run_pipeline(config: dict, llm, out_dir: str = "reports") -> State:
     state.narrative = text
 
     checks = {
-        "numbers": "passed (volatility, return, drawdown, VaR, scenarios and stress tests recomputed independently; Monte Carlo VaR checked against the closed form)",
+        "numbers": "passed (volatility, return, drawdown, VaR, scenarios and stress tests recomputed independently; Monte Carlo VaR checked against the closed form; backtest returns, turnover, costs, optimiser results and signals recomputed independently, and a lookahead test run)",
         "narrative": f"passed after {attempt + 1} draft(s)" if used == llm.name else "template fallback used",
         "writer": used,
     }
@@ -99,6 +101,19 @@ def _plots(state: State, fig_dir: Path):
         ax.set_title("Stress tests")
         fig.tight_layout()
         fig.savefig(fig_dir / "stress_tests.png", dpi=130)
+        plt.close(fig)
+
+    if state.backtest:
+        net = state.backtest["net"]
+        fig, ax = plt.subplots(figsize=(8, 4.2))
+        for c in net.columns:
+            lab = state.backtest["metrics"][list(net.columns).index(c)]["name"]
+            ((1 + net[c]).cumprod()).plot(ax=ax, label=lab, lw=1.6 if c in ("equal", "current") else 1.0,
+                                           ls="--" if c == "benchmark" else "-")
+        ax.set_title("Out-of-sample growth of 1, after costs")
+        ax.legend(fontsize=7)
+        fig.tight_layout()
+        fig.savefig(fig_dir / "backtest_growth.png", dpi=130)
         plt.close(fig)
 
     corr = state.returns.corr()

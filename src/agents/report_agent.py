@@ -1,7 +1,10 @@
 import json
 
 from .. import riskmetrics as rm
+from .backtest_agent import RULES
 from .base import State
+
+RULE_KEYS = list(RULES)
 
 SYSTEM = (
     "You are a risk analyst writing the summary section of a portfolio risk report. "
@@ -66,6 +69,21 @@ def build_facts(state: State) -> dict:
         facts["tail_t_var_99"] = pct(t["mc_t_var_99"], 2)
         facts["tail_normal_var_99"] = pct(t["normal_var_99"], 2)
         facts["tail_hist_var_99"] = pct(t["hist_var_99"], 2)
+    if state.backtest:
+        bt = state.backtest
+        rules = [m for m in bt["metrics"] if m["key"] != "benchmark"]
+        by = {m["key"]: m for m in rules}
+        best = max(rules, key=lambda m: m["sharpe"])
+        facts["bt_start"], facts["bt_end"] = bt["start"], bt["end"]
+        facts["bt_n_rules"] = str(len(rules))
+        facts["bt_cost"] = f"{bt['settings']['cost_bps']:g}"
+        facts["bt_cur_sharpe"] = f"{by['current']['sharpe']:.2f}"
+        facts["bt_eq_sharpe"] = f"{by['equal']['sharpe']:.2f}"
+        facts["bt_best_name"] = best["name"]
+        facts["bt_best_sharpe"] = f"{best['sharpe']:.2f}"
+        comp = {k: v for k, v in bt["bootstrap"].items() if k != "benchmark"}
+        facts["bt_cmp_n"] = str(len(comp))
+        facts["bt_sig_n"] = str(sum(v["excludes_zero"] for v in comp.values()))
     return facts
 
 
@@ -84,6 +102,45 @@ class ReportAgent:
         text = self.llm.complete(SYSTEM, user).strip()
         state.say(self.name, "Drafted narrative", llm=self.llm.name, revision=bool(feedback))
         return text
+
+    @staticmethod
+    def _backtest_section(state: State) -> list:
+        bt = state.backtest
+        c = bt["settings"]
+        out = ["", "## Walk-forward backtest", "",
+               f"Out of sample from {bt['start']} to {bt['end']} ({bt['n_days']:,} daily returns). Each rule is re-estimated every "
+               f"{c['rebalance_days']} trading days using only the previous data (covariances use the last {c['window']} days, "
+               f"shrunk {c['shrink']:.0%} towards their diagonal) and trades {c['delay']} day after the signal. "
+               f"Trading cost is {c['cost_bps']:g} basis points per unit traded. All settings were fixed before running and are not tuned. "
+               "Weights are long-only and any part not invested earns zero (cash, rf = 0).", "",
+               "| Rule | Net return | Ann. vol | Sharpe | Max drawdown | 1-day VaR 99% | Turnover per year | Cost drag | Avg largest weight |",
+               "|---|---|---|---|---|---|---|---|---|"]
+        for m in bt["metrics"]:
+            bench = m["key"] == "benchmark"
+            out.append(f"| {m['name']} | {pct(m['ann_return'])} | {pct(m['ann_vol'])} | {m['sharpe']:.2f} | {pct(m['max_drawdown'])} | "
+                       f"{pct(m['hist_var_99'], 2)} | {'n/a' if bench else f'{m['turnover']:.1f}x'} | "
+                       f"{'n/a' if bench else pct(m['cost_drag'], 2)} | {'n/a' if bench else pct(m['max_weight'], 0)} |")
+        out += ["", "Turnover is the sum of absolute weight changes, two-sided, per year. Cost drag is gross minus net annual return.",
+                "", "### Is the difference from equal weight real?", "",
+                f"Circular block bootstrap ({c['n_boot']:,} resamples, blocks of {c['block']} days) of the daily return differences, "
+                "after costs. If the 95% interval contains zero, the Sharpe difference cannot be told apart from chance.", "",
+                "| Rule | Sharpe difference vs equal weight | 95% interval | Excludes zero? |", "|---|---|---|---|"]
+        names = {m["key"]: m["name"] for m in bt["metrics"]}
+        for k, b in bt["bootstrap"].items():
+            out.append(f"| {names[k]} | {b['diff']:+.2f} | {b['low']:+.2f} to {b['high']:+.2f} | {'yes' if b['excludes_zero'] else 'no'} |")
+        keys = list(RULE_KEYS)
+        out += ["", "### Sensitivity (after-cost Sharpe ratio)", "",
+                "Results under other cost levels and execution delays, shown for every rule so the table is not a search for the best case.", "",
+                "| Setting | " + " | ".join(names[k] for k in keys) + " |", "|---|" + "---|" * len(keys)]
+        for bps, row in bt["sens_cost"].items():
+            out.append(f"| Cost {bps:g} bps | " + " | ".join(f"{row[k]:.2f}" for k in keys) + " |")
+        for d, row in bt["sens_delay"].items():
+            out.append(f"| Trade delay {d} day(s), cost {c['cost_bps']:g} bps | " + " | ".join(f"{row[k]:.2f}" for k in keys) + " |")
+        out += ["", "| Rule | Setting | Sharpe |", "|---|---|---|"]
+        for r in bt["sens_params"]:
+            out.append(f"| {r['rule']} | {r['setting']} | {r['sharpe']:.2f} |")
+        out += ["", "![backtest](figures/backtest_growth.png)", ""]
+        return out
 
     @staticmethod
     def render(state: State, narrative: str, checks: dict) -> str:
@@ -166,6 +223,8 @@ class ReportAgent:
                       f"| Historical VaR ({t['horizon']}-day overlapping returns) | {pct(t['hist_var_975'], 2)} | {pct(t['hist_var_99'], 2)} |",
                       f"| Normal VaR | {pct(t['normal_var_975'], 2)} | {pct(t['normal_var_99'], 2)} |",
                       f"| Student-t Monte Carlo expected shortfall | n/a | {pct(t['mc_t_es_99'], 2)} |"]
+        if state.backtest:
+            lines += ReportAgent._backtest_section(state)
         lines += ["", "![cumulative](figures/cumulative_return.png)", "",
                   "![drawdown](figures/drawdown.png)", "", "![correlation](figures/correlation.png)", "",
                   "## Data and review notes", ""]

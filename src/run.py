@@ -57,6 +57,12 @@ def main():
     ap.add_argument("--df", type=int, default=5, help="degrees of freedom for the Student-t distribution")
     ap.add_argument("--sims", type=int, default=200000)
     ap.add_argument("--clusters", help='map assets to risk clusters, e.g. "SPY=Growth,AGG=Defensive,GLD=Diversifiers"')
+    ap.add_argument("--no-backtest", action="store_true", help="skip the walk-forward backtest")
+    ap.add_argument("--cost-bps", type=float, default=5.0, help="backtest trading cost per unit traded, in basis points")
+    ap.add_argument("--rebalance-days", type=int, default=21, help="backtest rebalance interval in trading days")
+    ap.add_argument("--target-vol", type=float, default=0.08, help="annualised volatility target for the volatility-targeting rule")
+    ap.add_argument("--ewma-lambda", type=float, default=0.94, help="EWMA decay for the volatility-targeting rule")
+    ap.add_argument("--ema", default="50,200", help="fast,slow EMA spans for the trend filter")
     ap.add_argument("--llm", choices=["template", "claude"], default="template")
     ap.add_argument("--out", default="reports")
     a = ap.parse_args()
@@ -66,6 +72,10 @@ def main():
            "events": [parse_event(x) for x in a.event] if a.event else DEFAULT_EVENTS,
            "shocks": [parse_scenario_shock(x) for x in a.shock] if a.shock else DEFAULT_SHOCKS,
            "clusters": {k.strip().upper(): v.strip() for k, v in (c.split("=") for c in a.clusters.split(","))} if a.clusters else None,
+           "backtest": None if a.no_backtest else {"cost_bps": a.cost_bps, "rebalance_days": a.rebalance_days,
+                                                   "target_vol": a.target_vol, "ewma_lambda": a.ewma_lambda,
+                                                   "ema_fast": int(a.ema.split(",")[0]), "ema_slow": int(a.ema.split(",")[1])},
+           "disable_backtest": a.no_backtest,
            "stress_start": a.stress_start, "horizon": a.horizon, "t_df": a.df, "n_sims": a.sims}
     state = run_pipeline(cfg, get_llm(a.llm), a.out)
     print(f"Wrote {a.out}/report.md, figures and run_log.json")

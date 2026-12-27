@@ -140,6 +140,187 @@ class CheckerAgent:
             verify(sc["ranges"], sc["weights"], f"Scenario '{sc['name']}'")
         return problems
 
+    # 1b. backtest ----------------------------------------------------------
+    @staticmethod
+    def _ref_account(returns, targets, delay, cost_bps):
+        """Independent accounting with dollar holdings instead of drifting weights. Returns (gross, net, turnover) lists."""
+        T, N = len(returns), len(returns[0])
+        arrive = {k + 1 + delay: w for k, w in targets.items() if k + 1 + delay < T}
+        value = [0.0] * N
+        cash = 1.0
+        gross, net, turn = [], [], []
+        for t in range(T):
+            total = sum(value) + cash
+            cost = 0.0
+            tu = 0.0
+            if t in arrive:
+                tgt = arrive[t]
+                new_val = [float(tgt[i]) * total for i in range(N)]
+                tu = sum(abs(new_val[i] - value[i]) for i in range(N)) / total
+                cost = tu * cost_bps / 1e4
+                value, cash = new_val, total - sum(new_val)
+            grown = [value[i] * (1 + returns[t][i]) for i in range(N)]
+            new_total = sum(grown) + cash
+            g = new_total / total - 1
+            gross.append(g)
+            net.append(g - cost)
+            turn.append(tu)
+            value = grown
+        return gross, net, turn
+
+    @staticmethod
+    def _ref_ewma_var_path(x, lam):
+        """EWMA variance after each day, as a plain loop (value at k uses data up to and including k)."""
+        var = sum(v * v for v in x[:20]) / min(20, len(x))
+        out = []
+        for v in x:
+            var = lam * var + (1 - lam) * v * v
+            out.append(var)
+        return out
+
+    @staticmethod
+    def _ref_ema_path(series, span):
+        a = 2.0 / (span + 1)
+        ema = series[0]
+        out = [ema]
+        for v in series[1:]:
+            ema = a * v + (1 - a) * ema
+            out.append(ema)
+        return out
+
+    def check_backtest(self, state: State) -> list:
+        from .backtest_agent import RULES, sharpe_np  # local import avoids a cycle at module load
+
+        bt = state.backtest
+        if not bt:
+            return []
+        problems = []
+        cfg, idx, start = bt["settings"], bt["idx"], bt["start_pos"]
+        returns = bt["returns"]
+        arr = returns.values
+        rl = arr.tolist()
+        N = arr.shape[1]
+        eps = 1e-9
+
+        # a. weight constraints
+        for key, tg in bt["targets"].items():
+            for k, w in tg.items():
+                if w.min() < -eps or w.sum() > 1 + eps:
+                    problems.append(f"{key}: invalid weights at index {k} (min {w.min():.4f}, sum {w.sum():.4f})")
+                    break
+            if key in ("equal", "minvar", "riskparity", "current"):
+                for k, w in tg.items():
+                    if abs(w.sum() - 1) > 1e-6:
+                        problems.append(f"{key}: weights sum to {w.sum():.6f} at index {k}")
+                        break
+
+        # b. independent accounting of returns, turnover and costs
+        for key in RULES:
+            g, n, tu = self._ref_account(rl, bt["targets"][key], cfg["delay"], cfg["cost_bps"])
+            got = bt["net"][key].values
+            if not np.allclose(got, n[start:], atol=1e-10):
+                problems.append(f"{key}: net returns differ from independent accounting (max gap {np.max(np.abs(got - np.array(n[start:]))):.2e})")
+            if not np.allclose(bt["turnover"][key], tu[start:], atol=1e-10):
+                problems.append(f"{key}: turnover differs from independent accounting")
+            if np.any(np.array(n) > np.array(g) + 1e-15):
+                problems.append(f"{key}: costs increased a return")
+            if not np.allclose(bt["gross"][key].values, g[start:], atol=1e-10):
+                problems.append(f"{key}: gross returns differ from independent accounting")
+
+        # c. costs only ever hurt
+        for key in RULES:
+            tot = {b: sum(np.log1p(self._ref_account(rl, bt["targets"][key], cfg["delay"], b)[1])) for b in (0.0, cfg["cost_bps"], 25.0)}
+            if not (tot[0.0] >= tot[cfg["cost_bps"]] >= tot[25.0]):
+                problems.append(f"{key}: total return is not decreasing in cost")
+
+        # d. reported metrics recomputed from the net return series
+        for row in bt["metrics"]:
+            x = bt["net"][row["key"]].values.tolist()
+            ref_vals = {"ann_return": ref.ref_ann_return(x), "ann_vol": ref.ref_ann_vol(x),
+                        "max_drawdown": ref.ref_max_drawdown(x), "hist_var_99": ref.ref_hist_var(x, 0.99)}
+            for k, v in ref_vals.items():
+                if not np.isclose(row[k], v, atol=1e-8, rtol=1e-6):
+                    problems.append(f"{row['key']}: {k} {row[k]:.6f} vs independent {v:.6f}")
+            m = sum(x) / len(x)
+            sd = ref.ref_ann_vol(x) / np.sqrt(252)
+            if not np.isclose(row["sharpe"], m / sd * np.sqrt(252), atol=1e-8):
+                problems.append(f"{row['key']}: Sharpe differs from independent value")
+
+        # e. rule-specific independent checks at every rebalance date
+        rng = np.random.default_rng(0)
+        rand = np.vstack([np.eye(N), rng.dirichlet(np.ones(N), 300)])
+
+        def cov_at(k):
+            s = np.cov(arr[k + 1 - cfg["window"]: k + 1].T, ddof=1) * 252
+            return (1 - cfg["shrink"]) * s + cfg["shrink"] * np.diag(np.diag(s))
+
+        for k in idx:
+            c = cov_at(k)
+            w = bt["targets"]["minvar"][k]
+            if w @ c @ w > min(float(np.einsum("ij,jk,ik->i", rand, c, rand).min()), 1.0) + 1e-9:
+                problems.append(f"minvar: not minimal at index {k}")
+                break
+        for k in idx:
+            c = cov_at(k)
+            w = bt["targets"]["riskparity"][k]
+            rc = w * (c @ w) / (w @ c @ w)
+            if np.max(np.abs(rc - 1.0 / N)) > 2e-3:
+                problems.append(f"riskparity: risk contributions not equal at index {k} (max gap {np.max(np.abs(rc - 1.0 / N)):.4f})")
+                break
+
+        base = bt["base"]
+        port = (arr @ base).tolist()
+        path = self._ref_ewma_var_path(port, cfg["ewma_lambda"])
+        for k in idx:
+            vol = (path[k] * 252) ** 0.5
+            want = base * min(1.0, cfg["target_vol"] / vol)
+            if not np.allclose(bt["targets"]["voltarget"][k], want, atol=1e-9):
+                problems.append(f"voltarget: weights differ from independent EWMA scaling at index {k}")
+                break
+
+        wealth = np.cumprod(1 + arr, axis=0)
+        fast = [self._ref_ema_path(wealth[:, i].tolist(), cfg["ema_fast"]) for i in range(N)]
+        slow = [self._ref_ema_path(wealth[:, i].tolist(), cfg["ema_slow"]) for i in range(N)]
+        for k in idx:
+            want = np.array([1.0 / N if fast[i][k] > slow[i][k] else 0.0 for i in range(N)])
+            if not np.allclose(bt["targets"]["ema"][k], want):
+                problems.append(f"ema: signal differs from independent EMA at index {k}")
+                break
+
+        # f. bootstrap point estimates
+        for key, b in bt["bootstrap"].items():
+            d = sharpe_np(bt["net"][key].values) - sharpe_np(bt["net"]["equal"].values)
+            if not np.isclose(b["diff"], d, atol=1e-10):
+                problems.append(f"{key}: Sharpe difference vs equal weight differs from independent value")
+            if not (b["low"] <= b["high"]):
+                problems.append(f"{key}: bootstrap interval reversed")
+        return problems
+
+    def check_backtest_lookahead(self, state: State) -> list:
+        """Replace every return after a cut-off date with noise and rebuild the targets.
+        Targets decided on or before the cut-off must not change, or the rules are peeking at the future.
+        The cut-offs sit exactly on rebalance dates, so even a leak of a few days is caught."""
+        from .backtest_agent import RULES, build_targets
+
+        bt = state.backtest
+        if not bt:
+            return []
+        returns, cfg, base, idx_all = bt["returns"], bt["settings"], bt["base"], bt["idx"]
+        problems = []
+        for frac in (1 / 3, 2 / 3):
+            cut = idx_all[int(len(idx_all) * frac)]
+            rng = np.random.default_rng(123)
+            fake = returns.copy()
+            fake.iloc[cut + 1:] = rng.normal(0.0, 0.03, size=fake.iloc[cut + 1:].shape)
+            idx = [k for k in idx_all if k <= cut]
+            for key, (_, rule) in RULES.items():
+                alt = build_targets(rule, fake, base, cfg, idx)
+                for k in idx:
+                    if not np.allclose(alt[k], bt["targets"][key][k], atol=1e-12):
+                        problems.append(f"{key}: target at index {k} changed when future returns changed (lookahead)")
+                        break
+        return list(dict.fromkeys(problems))
+
     # 2. report -------------------------------------------------------------
     @staticmethod
     def _tokens(text):

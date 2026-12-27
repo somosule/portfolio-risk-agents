@@ -38,6 +38,13 @@ class TemplateLLM:
             lines.append(f"Over {f['tail_h']} days, 99% VaR was {f['tail_t_var_99']} from a Student-t Monte Carlo "
                          f"({f['tail_df']} degrees of freedom), against {f['tail_hist_var_99']} from history and "
                          f"{f['tail_normal_var_99']} under a normal assumption.")
+        if "bt_start" in f:
+            lines.append(f"A walk-forward backtest from {f['bt_start']} to {f['bt_end']} tested {f['bt_n_rules']} portfolio rules after "
+                         f"a trading cost of {f['bt_cost']} basis points, with each rule using only data available at the time. "
+                         f"The current mix had a Sharpe ratio of {f['bt_cur_sharpe']} against {f['bt_eq_sharpe']} for equal weight, "
+                         f"and the highest after-cost Sharpe ratio was {f['bt_best_sharpe']} for {f['bt_best_name']}. "
+                         f"The 95% interval for the Sharpe difference against equal weight excluded zero in {f['bt_sig_n']} of "
+                         f"{f['bt_cmp_n']} comparisons. Where the interval includes zero, the difference cannot be separated from chance.")
         return "\n\n".join(lines)
 
 

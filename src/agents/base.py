@@ -19,6 +19,7 @@ class State:
     tail: dict = None
     clusters: dict = None
     ranges: list = field(default_factory=list)
+    backtest: dict = None
     facts: dict = None
     narrative: str = ""
     issues: list = field(default_factory=list)

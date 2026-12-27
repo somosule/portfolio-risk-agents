@@ -203,3 +203,126 @@ def test_event_name_selloff_is_not_advice(csv_path, tmp_path):
     base = state.narrative
     assert not any("advice-style" in p for p in chk.check_report(state, base + " The COVID-19 sell-off was the worst episode."))
     assert any("advice-style" in p for p in chk.check_report(state, base + " You should sell equities."))
+
+
+# ---------------------------------------------------------------- backtest
+from src.agents import backtest_agent as ba  # noqa: E402
+
+
+def bt_cfg(csv_path):
+    c = cfg(csv_path)
+    c["backtest"] = {"window": 120, "rebalance_days": 21, "ema_fast": 20, "ema_slow": 60, "n_boot": 200}
+    return c
+
+
+@pytest.fixture
+def bt_state(csv_path, tmp_path):
+    return run_pipeline(bt_cfg(csv_path), TemplateLLM(), out_dir=str(tmp_path))
+
+
+def test_backtest_runs_and_report_section(bt_state, tmp_path):
+    bt = bt_state.backtest
+    assert [m["key"] for m in bt["metrics"]] == list(ba.RULES) + ["benchmark"]
+    assert bt["n_days"] > 300
+    assert set(bt["bootstrap"]) == set(ba.RULES) - {"equal"} | {"benchmark"}
+    text = (tmp_path / "report.md").read_text()
+    assert "## Walk-forward backtest" in text and "Sensitivity" in text
+    assert (tmp_path / "figures" / "backtest_growth.png").exists()
+    assert "walk-forward backtest" in bt_state.narrative
+
+
+def test_backtest_weights_valid_and_rules_behave(bt_state):
+    bt = bt_state.backtest
+    n = len(bt["tickers"])
+    for key, tg in bt["targets"].items():
+        for w in tg.values():
+            assert w.min() >= -1e-9 and w.sum() <= 1 + 1e-9
+    for k in bt["idx"]:
+        assert bt["targets"]["equal"][k] == pytest.approx(np.full(n, 1 / n))
+        assert bt["targets"]["minvar"][k].sum() == pytest.approx(1.0)
+        assert bt["targets"]["riskparity"][k].sum() == pytest.approx(1.0)
+        # vol targeting only scales down, never up
+        assert bt["targets"]["voltarget"][k].sum() <= bt["base"].sum() + 1e-9
+    # constant-weight rule starts from cash and only trades back to the same weights
+    w = bt["targets"]["current"][bt["idx"][0]]
+    assert w == pytest.approx(bt["base"])
+
+
+def test_backtest_checker_passes_on_clean_run(bt_state):
+    chk = CheckerAgent()
+    assert chk.check_backtest(bt_state) == []
+    assert chk.check_backtest_lookahead(bt_state) == []
+
+
+def test_costs_never_help_and_zero_cost_equals_gross(bt_state):
+    bt = bt_state.backtest
+    arr = bt["returns"].values
+    tg = bt["targets"]["riskparity"]
+    g0, n0, _ = ba.account(arr, tg, 1, 0.0)
+    g1, n1, _ = ba.account(arr, tg, 1, 25.0)
+    assert np.allclose(g0, n0) and np.allclose(g0, g1)
+    assert np.all(n1 <= n0 + 1e-15) and n1.sum() < n0.sum()
+
+
+def test_checker_catches_tampered_backtest(bt_state):
+    chk = CheckerAgent()
+    bt = bt_state.backtest
+    col = list(bt["net"].columns).index("minvar")
+    bt["net"].iloc[5, col] += 0.002
+    assert any("independent accounting" in p for p in chk.check_backtest(bt_state))
+    bt["net"].iloc[5, col] -= 0.002
+    k = bt["idx"][3]
+    keep = bt["targets"]["riskparity"][k].copy()
+    bt["targets"]["riskparity"][k] = np.array([0.7, 0.1, 0.2])
+    assert any("riskparity" in p for p in chk.check_backtest(bt_state))
+    bt["targets"]["riskparity"][k] = keep
+    keep = bt["targets"]["voltarget"][k].copy()
+    bt["targets"]["voltarget"][k] = keep * 0.5
+    assert any("voltarget" in p for p in chk.check_backtest(bt_state))
+    bt["targets"]["voltarget"][k] = keep
+    assert chk.check_backtest(bt_state) == []
+
+
+def test_lookahead_check_catches_a_leaky_engine(bt_state, monkeypatch):
+    """A rule that reads the last day's sign is fine, but not if the engine hands it data from 5 days ahead."""
+    chk = CheckerAgent()
+    bt = bt_state.backtest
+
+    def last_day_sign(hist, c, base):
+        return np.where(hist.values[-1] > 0, 1.0, 0.0) / hist.shape[1]
+
+    def leaky_build(rule, returns, base, c, idx=None):
+        idx = ba.rebalance_indices(len(returns), c) if idx is None else idx
+        return {k: np.asarray(rule(returns.iloc[: k + 6], c, base), float) for k in idx}
+
+    monkeypatch.setitem(ba.RULES, "leaky", ("Leaky", last_day_sign))
+    bt["targets"]["leaky"] = ba.build_targets(last_day_sign, bt["returns"], bt["base"], bt["settings"], bt["idx"])
+    assert chk.check_backtest_lookahead(bt_state) == []  # honest engine: no leak
+    monkeypatch.setattr(ba, "build_targets", leaky_build)
+    bt["targets"]["leaky"] = leaky_build(last_day_sign, bt["returns"], bt["base"], bt["settings"], bt["idx"])
+    assert any("lookahead" in p for p in chk.check_backtest_lookahead(bt_state))
+
+
+def test_min_variance_beats_random_and_ewma_matches_loop():
+    rng = np.random.default_rng(1)
+    r = pd.DataFrame(rng.normal(0, [0.01, 0.02, 0.015, 0.03], (400, 4)), columns=list("ABCD"))
+    c = {**ba.DEFAULTS, "window": 200}
+    w = ba.w_min_variance(r, c, None)
+    cov = ba.shrunk_cov(r, 200, c["shrink"])
+    for _ in range(200):
+        x = rng.dirichlet(np.ones(4))
+        assert w @ cov @ w <= x @ cov @ x + 1e-12
+    x = r["B"].values
+    assert ba.ewma_variance(x, 0.94) == pytest.approx(CheckerAgent._ref_ewma_var_path(x.tolist(), 0.94)[-1])
+
+
+def test_backtest_skipped_with_short_history_and_can_be_disabled(csv_path, tmp_path):
+    c = bt_cfg(csv_path)
+    c["backtest"] = {"window": 700}
+    state = run_pipeline(c, TemplateLLM(), out_dir=str(tmp_path / "a"))
+    assert state.backtest is None and any("Backtest skipped" in i for i in state.issues)
+    c = bt_cfg(csv_path)
+    c["disable_backtest"] = True
+    state = run_pipeline(c, TemplateLLM(), out_dir=str(tmp_path / "b"))
+    assert state.backtest is None
+    assert "Walk-forward backtest" not in (tmp_path / "b" / "report.md").read_text()

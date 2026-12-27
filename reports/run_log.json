@@ -32,6 +32,12 @@
     "mc_t_var_99": 0.0389
   },
   {
+    "agent": "backtest_agent",
+    "message": "Walk-forward backtest of 6 rules, 4773 out-of-sample days, 5 bps cost, 228 rebalances",
+    "start": "2008-01-07",
+    "end": "2026-12-24"
+  },
+  {
     "agent": "checker_agent",
     "message": "Data checks",
     "problems": []
